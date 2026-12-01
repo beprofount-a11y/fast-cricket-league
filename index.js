@@ -439,7 +439,7 @@ async function logoutAction(request,url,env){
 }
 
 const adminStages=["New","Contacted","Qualified","Confirmed","Closed"];
-const adminSecurity={...privateHeaders,"referrer-policy":"no-referrer","content-security-policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"};
+const adminSecurity={...privateHeaders,"referrer-policy":"same-origin","content-security-policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"};
 const adminResponse=(body,status=200,type="text/html; charset=utf-8",headers={})=>response(body,status,type,{...adminSecurity,...headers});
 function adminPage(title,content,section="overview",message="") {
   const nav=[["overview","Dashboard"],["leads","Leads & bids"],["league","League editor"],["activity","Activity"],["account","Account"]];
