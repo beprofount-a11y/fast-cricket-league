@@ -57,41 +57,13 @@ function validCompetition(data) {
   const standings=data.standings;
   if (standings.length>12 || new Set(standings.map(row=>row?.team)).size!==standings.length) return false;
   for (const row of standings) {
-    if (!row || Object.keys(row).length!==7 || !teams.some(([name])=>name===row.team) || !["played","won","lost","tied","points"].every(key=>Number.isSafeInteger(row[key]) && row[key]>=0) || !bounded(row.nrr,18) || !/^(?:—|[+-]?\d+(?:\.\d+)?)$/.test(row.nrr)) return false;
+    if (!row || row.won+row.lost+row.tied>row.played || Object.keys(row).length!==7 || !teams.some(([name])=>name===row.team) || !["played","won","lost","tied","points"].every(key=>Number.isSafeInteger(row[key]) && row[key]>=0 && row[key]<=999) || !bounded(row.nrr,18) || !/^(?:—|[+-]?\d+(?:\.\d+)?)$/.test(row.nrr)) return false;
   }
   return keys.filter(key=>key!=="standings").every(key=>data[key].length<=80 && data[key].every(item=>item && Object.keys(item).length===3 && bounded(item.title,120) && bounded(item.detail,400) && bounded(item.label,90)));
 }
-async function editCompetition(request,url,env) {
-  if (!isOwner(request,env)) return response("Not found",404,"text/plain",privateHeaders);
-  const {data,updatedAt}=await competitionData(env);
-  let initial=JSON.stringify(data,null,2);
-  let message="";
-  let status=200;
-  if (request.method==="POST") {
-    if (request.headers.get("origin")!==url.origin) return response("Forbidden",403,"text/plain",privateHeaders);
-    try {
-      const fields=await readFields(request,300000);
-      initial=fields.get("data")??"";
-      const next=JSON.parse(initial);
-      if (!validCompetition(next)) throw new Error("Invalid data");
-      const previous=fields.get("revision")??"";
-      const result=await env.DB.prepare(`INSERT INTO competition_published (id,payload,updated_at)
-        SELECT 1, ?, ? WHERE ? = COALESCE((SELECT updated_at FROM competition_published WHERE id=1),'')
-        ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at`)
-        .bind(JSON.stringify(next),new Date().toISOString(),previous).run();
-      if (result.meta.changes===0) return response("Another editor published first. Copy your changes, reload the editor and merge the latest updates.",409,"text/plain",privateHeaders);
-      return new Response(null,{status:303,headers:{location:"/admin/match-centre?published=1",...privateHeaders}});
-    } catch {
-      status=400;
-      message="Check the JSON structure and field names. Your draft is shown below.";
-    }
-  }
-  if (url.searchParams.has("published") && !message) message="Match centre updated.";
-  const examples=JSON.stringify({fixtures:[{label:"Round 1 · date and time",title:"Home team v Away team",detail:"Venue and match information"}],standings:[{team:"Cantt Gladiators",played:0,won:0,lost:0,tied:0,nrr:"—",points:0}]},null,2);
-  const html=heading("FCL ADMIN","MATCH CENTRE EDITOR","Publish official fixtures, score updates, results, standings and statistics.")+`<section class="section wrap commercial"><div><p>Each fixture, live score, result and stat needs a label, title and detail. Add standings in their official table order with the exact franchise names. Empty lists display the pre-season states.</p><details><summary>Example entry formats</summary><pre>${escape(examples)}</pre></details><p>Live score entries show the latest score entered here. Update or remove them when a game ends.</p></div><form class="lead" method="post" action="/admin/match-centre"><p role="status">${escape(message)}</p><input type="hidden" name="revision" value="${escape(updatedAt??"")}"><label>Match centre data<textarea name="data" rows="21" required spellcheck="false">${escape(initial)}</textarea></label><button class="button primary" type="submit">Publish match centre</button></form></section>`;
-  return response(layout("","Match Centre Editor",html),status,"text/html; charset=utf-8",privateHeaders);
-}
 
+const adminClient = "const league=document.querySelector('[data-league-form]');\nif(league){\n  let dirty=false,submitting=false;\n  const status=league.querySelector('[data-draft-status]');\n  const change=()=>{dirty=true;status.textContent='Unpublished changes';};\n  league.addEventListener('input',change);\n  window.addEventListener('beforeunload',event=>{if(dirty&&!submitting){event.preventDefault();event.returnValue='';}});\n  const entries=league.querySelector('[data-entries]');\n  const renumber=()=>entries?.querySelectorAll('[data-entry-number]').forEach((el,i)=>el.textContent=String(i+1));\n  league.querySelector('[data-add-entry]')?.addEventListener('click',()=>{\n    if(entries.children.length>=80){alert('You can publish up to 80 entries per section.');return;}\n    entries.append(league.querySelector('template').content.cloneNode(true));renumber();change();entries.lastElementChild.querySelector('input').focus();\n  });\n  entries?.addEventListener('click',event=>{\n    const button=event.target.closest('button');if(!button)return;\n    const entry=button.closest('[data-entry]');\n    if(button.hasAttribute('data-remove')){if(!confirm('Remove this entry from the draft? Publish to update the website.'))return;entry.remove();}\n    else if(button.dataset.move==='-1'&&entry.previousElementSibling)entries.insertBefore(entry,entry.previousElementSibling);\n    else if(button.dataset.move==='1'&&entry.nextElementSibling)entries.insertBefore(entry.nextElementSibling,entry);\n    else return;\n    renumber();change();\n  });\n  league.querySelector('[data-sort-standings]')?.addEventListener('click',()=>{\n    const rows=[...league.querySelectorAll('[data-standing]')];\n    rows.sort((a,b)=>Number(b.querySelector('[data-field=\"points\"]').value)-Number(a.querySelector('[data-field=\"points\"]').value)||(parseFloat(b.querySelector('[data-field=\"nrr\"]').value)||0)-(parseFloat(a.querySelector('[data-field=\"nrr\"]').value)||0));\n    rows.forEach(row=>row.parentNode.append(row));change();\n  });\n  league.addEventListener('submit',event=>{\n    const isStandings=league.dataset.section==='standings';\n    const data=isStandings?[...league.querySelectorAll('[data-standing]')].map(row=>{\n      const result={team:row.dataset.team};row.querySelectorAll('[data-field]').forEach(input=>result[input.dataset.field]=input.dataset.field==='nrr'?input.value.trim():Number(input.value));return result;\n    }):[...entries.querySelectorAll('[data-entry]')].map(row=>Object.fromEntries([...row.querySelectorAll('[data-field]')].map(input=>[input.dataset.field,input.value.trim()])));\n    if(isStandings&&data.some(row=>row.won+row.lost+row.tied>row.played)){event.preventDefault();alert('Won + Lost + Tied cannot exceed Played.');return;}\n    if(!confirm('Publish these '+league.dataset.section+' updates to the public website now?')){event.preventDefault();return;}\n    league.elements.data.value=JSON.stringify(data);submitting=true;league.querySelector('[type=\"submit\"]').disabled=true;status.textContent='Publishing…';\n  });\n}\nconst visibility=document.querySelector('[data-live-select]');\nvisibility?.form.addEventListener('submit',event=>{\n  if(visibility.value!==visibility.dataset.original&&!confirm('Change this bid’s visibility and recalculate the public auction board?'))event.preventDefault();\n});\n";
+const adminCss = ":root{--lime:#e5ff35;--panel:#151819;--line:#303536;--muted:#a9b2b5}*{box-sizing:border-box}body{margin:0;background:#0a0c0d;color:#f2f5f3;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5}a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}button,input,select,textarea{font:inherit}button{cursor:pointer}.shell{display:grid;grid-template-columns:232px minmax(0,1fr);min-height:100vh}aside{padding:32px 22px;border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;background:#101314}.brand{display:flex;align-items:center;gap:12px;font-size:13px;letter-spacing:1px;font-weight:800;line-height:1.2}.brand img{width:63px;height:55px;object-fit:contain}aside .eyebrow{margin:30px 0 18px;font-size:10px;color:var(--muted)}aside nav{display:grid;gap:6px}aside nav a{padding:12px;border-radius:7px;color:#bbc3c5;font-weight:600}aside nav a[aria-current]{background:var(--lime);color:#111}.aside-bottom{margin-top:auto;display:grid;gap:14px;font-size:12px;color:var(--muted)}main{min-width:0;padding:36px 42px 18px;max-width:1700px;width:100%}header{display:flex;justify-content:space-between;align-items:center;gap:15px;margin-bottom:30px}header h1{font-size:34px;margin:5px 0;letter-spacing:-1px;line-height:1.2}h1,h2,h3{font-family:Arial,Helvetica,sans-serif;text-transform:none}h2{font-size:20px;letter-spacing:-.3px;margin:0 0 12px}h3{font-size:15px;margin:0 0 10px}p{color:var(--muted)}.eyebrow{font-size:10px;letter-spacing:1.8px;font-weight:700;color:var(--lime);margin:0}.badge{display:inline-block;border:1px solid #414949;border-radius:5px;padding:4px 8px;font-size:10px;letter-spacing:.6px;white-space:nowrap}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:24px}.metric{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:21px}.metric>span{color:var(--muted);font-size:12px}.metric strong{display:block;font-size:34px;line-height:1.4;color:var(--lime)}small{display:block;color:var(--muted);font-size:12px;line-height:1.5}.panel{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:24px;margin:0 0 24px;min-width:0}.panel-head{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:20px}.panel-head h2,.panel-head p{margin:0}.panel-head p{font-size:12px;margin-top:6px;max-width:700px}.team-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.team-card{padding:18px 15px;background:#101314;border:1px solid var(--line);border-radius:8px}.team-card:hover{border-color:var(--lime);text-decoration:none}.team-card img{width:60px;height:55px;object-fit:contain;float:right;margin:0 0 8px 8px}.team-card h3{font-size:13px;min-height:40px}.team-card strong{display:block;clear:both;color:var(--lime);font-size:17px}.team-card small{font-size:10px;margin-top:6px}.two-col{display:grid;grid-template-columns:1.2fr 1fr;gap:24px}.recent{display:flex;justify-content:space-between;align-items:center;padding:14px 0;border-top:1px solid var(--line);gap:10px}.summary-list{margin:18px 0}.summary-list>div{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)}.button{min-height:38px;display:inline-flex;align-items:center;justify-content:center;padding:9px 15px;border:1px solid #4c5658;border-radius:6px;background:#202627;color:#f4f5f3;font-size:12px;font-weight:700;letter-spacing:0;text-transform:none;gap:5px;white-space:nowrap}.button:hover{background:#30393b;text-decoration:none}.button.primary{background:var(--lime);border-color:var(--lime);color:#101310}.button:disabled{opacity:.5}.danger{color:#ffb2aa}.filters{display:flex;flex-wrap:wrap;align-items:end;gap:12px}.filters label{flex:1;min-width:145px;margin:0}.filters label:first-child{flex:2;min-width:220px}label{display:block;font-size:12px;font-weight:600;color:#c6ced0;margin:0 0 18px}input,select,textarea{display:block;width:100%;margin-top:7px;color:#fff;background:#0c1011;border:1px solid #485254;border-radius:5px;padding:11px 12px;min-height:42px;font-size:14px}textarea{resize:vertical}input:focus,select:focus,textarea:focus{outline:2px solid var(--lime);outline-offset:1px}.table-scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13px}th{text-align:left;color:var(--muted);font-size:11px;font-weight:600}th,td{padding:13px 10px;border-bottom:1px solid var(--line);vertical-align:top}td small{font-size:11px;margin-top:4px}.warning{color:#ffbd83}.pager{display:flex;gap:22px;margin-top:18px;font-size:12px}.pager span{margin-right:auto;color:var(--muted)}dl>div{display:grid;grid-template-columns:110px 1fr;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}dt{color:var(--muted);font-size:12px}dd{margin:0;overflow-wrap:anywhere;font-size:13px}.preserve{white-space:pre-wrap;overflow-wrap:anywhere;color:#e0e5e3}.hint{font-size:12px;color:var(--muted)}.top-space{margin-top:20px}.tabs{display:flex;gap:7px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding:0 0 18px;margin:20px 0}.tabs a{padding:8px 14px;border:1px solid var(--line);border-radius:5px;color:var(--muted);font-size:13px}.tabs a[aria-current]{color:#111;background:var(--lime);border-color:var(--lime)}.tabs span{opacity:.65;margin-left:8px}.notice{background:#242c18;border:1px solid #606f2d;border-radius:7px;color:#e2ecbb;padding:13px 16px;font-size:13px;margin:0 0 20px}.entries{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.entry{border:1px solid #414b4d;border-radius:8px;padding:18px;margin:0 0 10px;min-width:0}.entry legend{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--lime);padding:0 8px}.entry-actions{display:flex;gap:7px;flex-wrap:wrap}.entry-actions .button{font-size:11px;padding:7px 10px;min-height:32px}.publish-bar{display:flex;justify-content:space-between;align-items:center;gap:15px;border-top:1px solid var(--line);padding:22px 0 0;margin-top:25px}.publish-bar span{font-size:12px;color:var(--muted)}.standings-editor input{min-width:60px;padding:9px 7px;margin:0}.standings-editor td:last-child input{min-width:70px}.standings-editor th:first-child{min-width:170px}.standings-editor tbody th{font-size:12px;color:#fff;vertical-align:middle}.locked{max-width:650px}footer{font-size:11px;color:#657174;padding:18px 0}a:focus-visible,button:focus-visible{outline:2px solid var(--lime);outline-offset:3px}@media(min-width:1500px){.team-grid{grid-template-columns:repeat(6,minmax(0,1fr))}}@media(max-width:1100px){main{padding:25px}.team-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.metrics{grid-template-columns:repeat(2,1fr)}.two-col{grid-template-columns:1fr}.entries{grid-template-columns:1fr}}@media(max-width:760px){.shell{display:block}aside{position:static;height:auto;padding:15px;border-right:0;border-bottom:1px solid var(--line)}.brand{font-size:10px}.brand img{width:45px;height:40px}aside .eyebrow,.aside-bottom{display:none}aside nav{display:flex;overflow:auto;gap:6px;margin-top:15px}aside nav a{padding:8px 10px;white-space:nowrap;font-size:12px}main{padding:23px 15px}header h1{font-size:28px}header>.badge{display:none}.team-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:18px}.panel-head{align-items:start;flex-wrap:wrap}.metric{padding:15px}.metric strong{font-size:28px}.team-card{padding:12px}.team-card img{width:43px;height:40px}.team-card h3{font-size:11px}.team-card strong{font-size:14px}.entry{padding:14px}.publish-bar{align-items:start;flex-direction:column}.publish-bar button{width:100%}}\n\n.auth-body{min-height:100vh;display:grid;place-items:center}.auth-main{max-width:500px;padding:25px;width:100%}.auth-main>.brand{margin:0 0 28px}.auth-main h1{font-size:28px;letter-spacing:-.8px;margin:12px 0}.auth-main .panel{padding:30px}.auth-main .button{width:100%;margin-top:5px}.auth-main>.hint{text-align:center}.sign-out{padding:0;border:0;background:none;color:inherit;font:inherit}.sign-out:hover{text-decoration:underline}";
 const teams = [
   ["Cantt Gladiators","#D6193E","#071424","#FCFCFC"],
   ["Saddar Stallions","#1343C9","#EF970E","#FBFBFB"],
@@ -281,10 +253,6 @@ async function readFields(request, limit) {
   }
   return new URLSearchParams(body+decoder.decode());
 }
-function isOwner(request,env) {
-  const email=request.headers.get("oai-authenticated-user-email");
-  return Boolean(email && env.FCL_ADMIN_EMAIL && email.toLowerCase()===env.FCL_ADMIN_EMAIL.toLowerCase());
-}
 async function submit(request, url, env, kind) {
   const wantsJson=request.headers.get("accept")?.includes("application/json");
   const reply=(message,status,reference) => wantsJson
@@ -322,31 +290,12 @@ async function submit(request, url, env, kind) {
   return reply(kind==="bid"?"Your franchise bid has been received.":"Your sponsorship enquiry has been received.",201,id);
 }
 
-async function inbox(request,url,env) {
-  if (!isOwner(request,env)) return response("Not found",404,"text/plain",privateHeaders);
-  const columns=["created_at","kind","selection","bid","name","email","phone","organisation","notes","id"];
-  const offset=Math.min(1000000,Math.max(0,Number(url.searchParams.get("offset"))||0));
-  const {results}=await env.DB.prepare("SELECT * FROM leads ORDER BY created_at DESC, id DESC LIMIT 101 OFFSET ?").bind(Math.floor(offset)).all();
-  const page=results.slice(0,100).map(row => ({...row, selection: franchiseLabel(row.selection)}));
-  if (url.searchParams.get("download")==="csv") {
-    const csvCell=value=>{
-      const cell=String(value??"");
-      return '"'+(/^[\s]*[=+@-]/.test(cell)?"'":"")+cell.replace(/"/g,'""')+'"';
-    };
-    const csv=[columns.join(","),...page.map(row=>columns.map(key=>csvCell(row[key])).join(","))].join("\r\n");
-    return response(csv,200,"text/csv; charset=utf-8",{...privateHeaders,"content-disposition":'attachment; filename="fcl-leads.csv"'});
-  }
-  const content=heading("FCL ADMIN","LEAD INBOX","Review franchise bids and sponsorship enquiries.")+
-    `<section class="section wrap"><div class="actions">${link("/admin/leads?download=csv&offset="+offset,"Download this page as CSV")}${link("/admin/match-centre","Edit match centre","outline")}</div>${page.length?`<div class="table-scroll"><table><thead><tr>${columns.map(key=>`<th scope="col">${key.replaceAll("_"," ")}</th>`).join("")}</tr></thead><tbody>${page.map(row=>`<tr>${columns.map(key=>`<td>${escape(row[key])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`:"<p>No submissions yet.</p>"}<div class="actions">${offset?link("/admin/leads?offset="+Math.max(0,offset-100),"Previous page","text"):""}${results.length>100?link("/admin/leads?offset="+(offset+100),"Next page","text"):""}</div></section>`;
-  return response(layout("","Lead inbox",content),200,"text/html; charset=utf-8",privateHeaders);
-}
-
 export default {
   async fetch(request,env) {
     const url=new URL(request.url);
     const path=url.pathname.replace(/\/+$/,"")||"/";
     if (request.method==="POST" && (path==="/submit/bid" || path==="/submit/sponsor")) return submit(request,url,env,path.split("/").pop());
-    if (path==="/admin/match-centre" && ["GET","HEAD","POST"].includes(request.method)) return editCompetition(request,url,env);
+    if (path==="/admin" || path.startsWith("/admin/")) return adminRouter(request,url,env,path);
     if (request.method!=="GET" && request.method!=="HEAD") return response("Method not allowed",405,"text/plain");
     if (Object.hasOwn(assets,path)) return response(Uint8Array.from(atob(assets[path]),c=>c.charCodeAt(0)),200,path.endsWith(".jpg") ? "image/jpeg" : "image/webp",{"cache-control":"public, max-age=86400"});
     if(path==="/site.css") return response(css,200,"text/css; charset=utf-8");
@@ -359,7 +308,6 @@ export default {
       try { return response(layout(path,"Live Team Bidding",bidding(url.searchParams.get("team"),new Date(),await auctionBoard(env))),200,"text/html; charset=utf-8",privateHeaders); }
       catch { return response(layout(path,"Live Team Bidding",heading("FRANCHISE AUCTION","AUCTION TEMPORARILY UNAVAILABLE","Refresh shortly to see verified bids.")),503,"text/html; charset=utf-8",privateHeaders); }
     }
-    if(path==="/admin/leads") return inbox(request,url,env);
     const match=/^\/teams\/([1-9][0-9]?)$/.exec(path);
     if(match && teams[Number(match[1])-1]) {
       const index=Number(match[1])-1;
@@ -384,3 +332,241 @@ export default {
     return response(layout("","Page not found",heading("FAST CRICKET LEAGUE","PAGE NOT FOUND","Find your way back to the Fast Cricket League homepage.")+`<section class="wrap section">${link("/","Back to home")}</section>`),404);
   }
 };
+
+const bootstrapConfig={"token_hash": "0f233475bbb9f29e2fa558c767b98cee2d56c51f47b26dfc3a77b74f2bd2365f", "expires_at": "2026-12-04T13:51:00.114355+00:00"};
+// Single-owner password login. Passwords are salted and hashed; session tokens
+// are random, stored as hashes, and invalidated by a password change.
+const adminUsername='fcladmin';
+const authEncoder=new TextEncoder();
+const hex=bytes=>[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
+const randomHex=size=>hex(crypto.getRandomValues(new Uint8Array(size)));
+const tokenDigest=async token=>hex(await crypto.subtle.digest('SHA-256',authEncoder.encode(token)));
+async function passwordDigest(password,salt){
+  const key=await crypto.subtle.importKey('raw',authEncoder.encode(password),'PBKDF2',false,['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:100000,salt:Uint8Array.from(salt.match(/.{2}/g),v=>parseInt(v,16))},key,256));
+}
+function equalHash(a,b){if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let diff=0;for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);return diff===0;}
+function sessionToken(request){const values=(request.headers.get('cookie')??'').split(';').map(v=>v.trim()).filter(v=>v.startsWith('__Host-fcl_session='));return values.length===1?values[0].slice('__Host-fcl_session='.length):'';}
+async function adminIdentity(request,env){
+  const token=sessionToken(request);if(!/^[0-9a-f]{64}$/.test(token))return null;
+  const row=await env.DB.prepare('SELECT u.username FROM admin_sessions s JOIN admin_users u ON u.id=s.user_id AND u.version=s.credential_version WHERE s.token_hash=? AND s.expires_at>?').bind(await tokenDigest(token),Date.now()).first();
+  return row?.username??null;
+}
+const clearSession='__Host-fcl_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0';
+async function newSession(env,version){
+  const token=randomHex(32),now=Date.now();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM admin_sessions WHERE expires_at<=?').bind(now),
+    env.DB.prepare('INSERT INTO admin_sessions(token_hash,user_id,credential_version,created_at,expires_at) VALUES(?,1,?,?,?)').bind(await tokenDigest(token),version,now,now+8*3600000)
+  ]);
+  return '__Host-fcl_session='+token+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=28800';
+}
+const authRedirect=(location,cookie)=>new Response(null,{status:303,headers:{...adminSecurity,location,...(cookie?{'set-cookie':cookie}:{})}});
+function authPage(title,content,message=''){
+  return adminResponse(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${escape(title)} · FCL Admin</title><link rel="stylesheet" href="/admin/style.css"></head><body class="auth-body"><main class="auth-main"><a class="brand" href="/"><img src="/assets/fcl-dark.webp" alt="FCL"><span>LEAGUE<br>CONTROL</span></a><section class="panel"><p class="eyebrow">FAST CRICKET LEAGUE</p><h1>${escape(title)}</h1>${message?`<p class="notice" role="alert">${escape(message)}</p>`:''}${content}</section><p class="hint">Private administration · <a href="/">Return to website</a></p></main></body></html>`,200);
+}
+function loginPage(message=''){
+  return authPage('Admin sign-in',`<p>Manage franchise bids, leads and league updates.</p><form method="post" action="/admin/login"><label>Username<input name="username" autocomplete="username" required maxlength="80" autocapitalize="none" spellcheck="false"></label><label>Password<input type="password" name="password" autocomplete="current-password" required maxlength="256"></label><button class="button primary" type="submit">Sign in</button></form>`,message);
+}
+const passwordFields=(current=false)=>`${current?'<label>Current password<input type="password" name="current_password" autocomplete="current-password" required maxlength="256"></label>':''}<label>${current?'New password':'Admin password'}<input type="password" name="password" autocomplete="new-password" required minlength="16" maxlength="256"></label><label>Confirm password<input type="password" name="confirm_password" autocomplete="new-password" required minlength="16" maxlength="256"></label><p class="hint">Use at least 16 characters. A long, unique password or passphrase works best.</p>`;
+function accountPage(){return `<section class="panel locked"><h2>Your admin account</h2><p>Username: <strong>${adminUsername}</strong></p><form method="post" action="/admin/password">${passwordFields(true)}<button class="button primary" type="submit">Change password</button></form><p class="hint">Changing your password signs out every existing session. Sign back in with the new password.</p></section>`;}
+async function setupAllowed(key,env){
+  const expiry=Date.parse(env.FCL_SETUP_EXPIRES_AT??bootstrapConfig.expires_at);
+  if(typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key)||!Number.isFinite(expiry)||Date.now()>expiry)return false;
+  if(!equalHash(await tokenDigest(key),env.FCL_SETUP_TOKEN_HASH??bootstrapConfig.token_hash))return false;
+  return !(await env.DB.prepare('SELECT id FROM admin_users WHERE id=1').first());
+}
+async function setupPage(request,url,env){
+  let fields;
+  if(request.method==='POST'){
+    if(request.headers.get('origin')!==url.origin)return adminResponse('Submit from this website.',403,'text/plain');
+    try{fields=await readFields(request,10000);}catch{return adminResponse('Invalid form.',400,'text/plain');}
+  } else if(!['GET','HEAD'].includes(request.method))return adminResponse('Method not allowed.',405,'text/plain');
+  const key=fields?.get('key')??url.searchParams.get('key');
+  if(!await setupAllowed(key,env))return adminResponse('This activation link is invalid, expired or already used.',404,'text/plain');
+  let message='';
+  if(fields){
+    const password=fields.get('password')??'',confirmation=fields.get('confirm_password');
+    if(password.length<16||password.length>256||password!==confirmation)message='Enter matching passwords with at least 16 characters.';
+    else {
+      const salt=randomHex(16),hash=await passwordDigest(password,salt);
+      const result=await env.DB.prepare('INSERT INTO admin_users(id,username,password_salt,password_hash,version,updated_at) SELECT 1,?,?,?,1,? WHERE NOT EXISTS(SELECT 1 FROM admin_users WHERE id=1)').bind(adminUsername,salt,hash,new Date().toISOString()).run();
+      if(!result.meta.changes)return adminResponse('Admin account is already activated.',409,'text/plain');
+      await env.DB.prepare('INSERT INTO admin_audit(id,created_at,actor,action,subject) VALUES(?,?,?,?,?)').bind(crypto.randomUUID(),new Date().toISOString(),adminUsername,'Activated admin account','owner').run();
+      return authRedirect('/admin',await newSession(env,1));
+    }
+  }
+  return authPage('Activate your admin',`<p>Create the password for your private FCL panel. This activation link works once.</p><p>Username: <strong>${adminUsername}</strong></p><form method="post" action="/admin/setup"><input type="hidden" name="key" value="${escape(key)}">${passwordFields()}<button class="button primary" type="submit">Create admin account</button></form>`,message);
+}
+async function loginAction(request,url,env){
+  if(request.headers.get('origin')!==url.origin)return adminResponse('Submit from this website.',403,'text/plain');
+  let fields;try{fields=await readFields(request,10000);}catch{return adminResponse('Invalid form.',400,'text/plain');}
+  const username=fields.get('username')??'',password=fields.get('password')??'';
+  if(username.length>80||password.length>256)return adminResponse('Invalid form.',400,'text/plain');
+  const now=Date.now(),windowMs=15*60000;
+  const ip=request.headers.get('CF-Connecting-IP')??'unknown';
+  const bucket=await tokenDigest('fcl-login:'+ip);
+  // Count first with an atomic statement so parallel requests cannot evade the limit.
+  const attempt=await env.DB.prepare(`INSERT INTO admin_login_attempts(bucket,attempts,window_start) VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET attempts=CASE WHEN window_start<=? THEN 1 ELSE attempts+1 END,window_start=CASE WHEN window_start<=? THEN excluded.window_start ELSE window_start END RETURNING attempts`).bind(bucket,now,now-windowMs,now-windowMs).first();
+  if(attempt.attempts>10)return adminResponse('Too many sign-in attempts. Try again in 15 minutes.',429,'text/plain',{'retry-after':'900'});
+  const user=await env.DB.prepare('SELECT * FROM admin_users WHERE id=1').first();
+  // Always derive, even for an unknown username, to avoid cheap account enumeration.
+  const hash=await passwordDigest(password,user?.password_salt??'00000000000000000000000000000000');
+  if(!user||username!==user.username||!equalHash(hash,user.password_hash))return loginPage('Username or password is incorrect.');
+  await env.DB.prepare('DELETE FROM admin_login_attempts WHERE bucket=? OR window_start<=?').bind(bucket,now-24*3600000).run();
+  return authRedirect('/admin',await newSession(env,user.version));
+}
+async function passwordAction(request,url,env){
+  if(request.headers.get('origin')!==url.origin)return adminResponse('Submit from this website.',403,'text/plain');
+  let fields;try{fields=await readFields(request,10000);}catch{return adminResponse('Invalid form.',400,'text/plain');}
+  const password=fields.get('password')??'',confirmation=fields.get('confirm_password'),current=fields.get('current_password')??'';
+  if(password.length<16||password.length>256||password!==confirmation||current.length>256)return adminResponse('New passwords must match and contain at least 16 characters. Go back and try again.',400,'text/plain');
+  const user=await env.DB.prepare('SELECT * FROM admin_users WHERE id=1').first();
+  if(!user||!equalHash(await passwordDigest(current,user.password_salt),user.password_hash))return adminResponse('Current password is incorrect. Go back and try again.',400,'text/plain');
+  const salt=randomHex(16),hash=await passwordDigest(password,salt),stamp=new Date().toISOString();
+  const result=await env.DB.batch([
+    env.DB.prepare('UPDATE admin_users SET password_salt=?,password_hash=?,version=version+1,updated_at=? WHERE id=1 AND version=?').bind(salt,hash,stamp,user.version),
+    env.DB.prepare('DELETE FROM admin_sessions WHERE user_id=1'),
+    env.DB.prepare('INSERT INTO admin_audit(id,created_at,actor,action,subject) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM admin_users WHERE id=1 AND password_hash=?)').bind(crypto.randomUUID(),stamp,adminUsername,'Changed admin password','all sessions revoked',hash)
+  ]);
+  if(!result[0].meta.changes)return adminResponse('Account changed in another tab. Sign in again.',409,'text/plain',{'set-cookie':clearSession});
+  return authRedirect('/admin/login?changed=1',clearSession);
+}
+async function logoutAction(request,url,env){
+  if(request.headers.get('origin')!==url.origin)return adminResponse('Submit from this website.',403,'text/plain');
+  const token=sessionToken(request);if(token)await env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash=?').bind(await tokenDigest(token)).run();
+  return authRedirect('/admin/login',clearSession);
+}
+
+const adminStages=["New","Contacted","Qualified","Confirmed","Closed"];
+const adminSecurity={...privateHeaders,"referrer-policy":"no-referrer","content-security-policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"};
+const adminResponse=(body,status=200,type="text/html; charset=utf-8",headers={})=>response(body,status,type,{...adminSecurity,...headers});
+function adminPage(title,content,section="overview",message="") {
+  const nav=[["overview","Dashboard"],["leads","Leads & bids"],["league","League editor"],["activity","Activity"],["account","Account"]];
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${escape(title)} · FCL Admin</title><link rel="icon" href="/assets/fcl-dark.webp"><link rel="stylesheet" href="/admin/style.css"><script src="/admin/app.js" defer></script></head><body><div class="shell"><aside><a class="brand" href="/admin"><img src="/assets/fcl-dark.webp" alt="FCL"> <span>LEAGUE<br>CONTROL</span></a><p class="eyebrow">SEASON 01 · SIALKOT</p><nav aria-label="Administration">${nav.map(([id,label])=>`<a href="/admin${id==="overview"?"":"/"+id}" ${id===section?'aria-current="page"':''}>${label}</a>`).join("")}</nav><div class="aside-bottom"><a href="/" target="_blank" rel="noopener">View public website ↗</a><form method="post" action="/admin/logout"><button class="sign-out" type="submit">Sign out</button></form></div></aside><main><header><div><p class="eyebrow">FAST CRICKET LEAGUE / ADMIN</p><h1>${escape(title)}</h1></div><span class="badge">OWNER ACCESS</span></header>${message?`<p class="notice" role="status">${escape(message)}</p>`:""}${content}<footer>Private workspace · Times shown in Pakistan time · Changes are logged</footer></main></div></body></html>`;
+}
+const adminMoney=value=>"PKR "+Number(value??0).toLocaleString("en-PK");
+const adminDate=value=>value?new Date(String(value).split("/")[0]).toLocaleString("en-GB",{timeZone:"Asia/Karachi",dateStyle:"medium",timeStyle:"short"}):"—";
+const statCard=(title,value,sub)=>`<article class="metric"><span>${escape(title)}</span><strong>${escape(value)}</strong><small>${escape(sub)}</small></article>`;
+async function adminDashboard(env) {
+  const counts=await env.DB.prepare("SELECT COUNT(*) total, SUM(CASE WHEN kind='bid' THEN 1 ELSE 0 END) bids, SUM(CASE WHEN kind='sponsor' THEN 1 ELSE 0 END) sponsors FROM leads").first();
+  const fresh=await env.DB.prepare("SELECT COUNT(*) total FROM leads l LEFT JOIN lead_followups f ON f.lead_id=l.id WHERE COALESCE(f.stage,'New')='New'").first();
+  const board=await auctionBoard(env);
+  const {data,updatedAt}=await competitionData(env);
+  const {results:recent}=await env.DB.prepare("SELECT l.*,COALESCE(f.stage,'New') stage FROM leads l LEFT JOIN lead_followups f ON f.lead_id=l.id ORDER BY l.created_at DESC,l.id DESC LIMIT 6").all();
+  return `<section class="metrics">${statCard("All leads",counts.total,"Bids and sponsorship enquiries")}${statCard("Needs follow-up",fresh.total,"Leads still marked New")}${statCard("Franchise bids",counts.bids||0,"Includes excluded bids")}${statCard("Sponsorship leads",counts.sponsors||0,"All partnership enquiries")}</section><section class="panel"><div class="panel-head"><div><h2>Franchise bidding</h2><p>${Date.now()>=Date.parse(deadline)?"Bidding closed":"Bidding open until 15 December 2026, 11:59 PM PKT"}. Highest active offers are provisional; confirm ownership separately.</p></div><a class="button" href="/admin/leads?kind=bid">Review bids</a></div><div class="team-grid">${board.map(team=>`<a class="team-card" href="/admin/leads?kind=bid&amp;selection=${encodeURIComponent(team.name)}"><img src="/assets/crest-${team.id}.webp" alt=""><h3>${escape(team.name)}</h3><strong>${team.highest?adminMoney(team.highest):"No bids yet"}</strong><small>${team.total} active bid${team.total===1?"":"s"} · Minimum ${adminMoney(team.minimum)}</small></a>`).join("")}</div></section><div class="two-col"><section class="panel"><div class="panel-head"><h2>Recent leads</h2><a href="/admin/leads">See all →</a></div>${recent.length?recent.map(row=>`<a class="recent" href="/admin/leads/${encodeURIComponent(row.id)}"><div><strong>${escape(row.name)}</strong><small>${escape(row.selection)} · ${row.kind==="bid"?adminMoney(row.bid):"Sponsor"}</small></div><span class="badge">${escape(row.stage)}</span></a>`).join(""):"<p>No enquiries yet. Submissions from the website will appear here automatically.</p>"}</section><section class="panel"><h2>Match Centre</h2><p>${updatedAt?"Last published "+escape(adminDate(updatedAt)):"No official match data published yet."}</p><div class="summary-list">${matchViews.map(([key,label])=>`<div><span>${label}</span><strong>${data[key].length}</strong></div>`).join("")}</div><a class="button primary" href="/admin/league">Edit league data</a><p class="hint">Scores are entered manually. Publish after each update to refresh the public Match Centre.</p></section></div>`;
+}
+function leadFilter(url) {
+  const q=(url.searchParams.get("q")??"").trim().slice(0,120), kind=url.searchParams.get("kind")??"", stage=url.searchParams.get("stage")??"", selection=(url.searchParams.get("selection")??"").slice(0,160);
+  const page=Math.min(10000,Math.max(1,Math.floor(Number(url.searchParams.get("page"))||1)));
+  const clauses=[],args=[];
+  if(q) {clauses.push("(l.name LIKE ? ESCAPE '\\' OR l.email LIKE ? ESCAPE '\\' OR l.phone LIKE ? ESCAPE '\\' OR l.organisation LIKE ? ESCAPE '\\')");const term="%"+q.replace(/[\\%_]/g,"\\$&")+"%";args.push(term,term,term,term);}
+  if(["bid","sponsor"].includes(kind)){clauses.push("l.kind=?");args.push(kind);}
+  if(adminStages.includes(stage)){clauses.push("COALESCE(f.stage,'New')=?");args.push(stage);}
+  if(selection){clauses.push("l.selection=? COLLATE NOCASE");args.push(selection);}
+  return {q,kind,stage,selection,page,args,where:clauses.length?" WHERE "+clauses.join(" AND "):""};
+}
+async function adminLeads(url,env) {
+  const f=leadFilter(url), join=" FROM leads l LEFT JOIN lead_followups f ON f.lead_id=l.id";
+  const total=(await env.DB.prepare("SELECT COUNT(*) total"+join+f.where).bind(...f.args).first()).total;
+  const csv=url.searchParams.get("download")==="csv";
+  const {results:rows}=await env.DB.prepare("SELECT l.*,COALESCE(f.stage,'New') stage,COALESCE(f.internal_notes,'') internal_notes"+join+f.where+" ORDER BY l.created_at DESC,l.id DESC LIMIT ? OFFSET ?").bind(...f.args,csv?10001:50,csv?0:(f.page-1)*50).all();
+  if(csv){
+    if(rows.length>10000)return adminResponse("Export exceeds 10,000 rows. Narrow the filters and try again.",400,"text/plain");
+    const columns=["id","created_at","kind","selection","bid","is_live","name","email","phone","organisation","notes","stage","internal_notes"];
+    const cell=v=>'"'+(/^[\s]*[=+@-]/.test(String(v??""))?"'":"")+String(v??"").replace(/"/g,'""')+'"';
+    return adminResponse("\uFEFF"+[columns.join(","),...rows.map(row=>columns.map(key=>cell(row[key])).join(","))].join("\r\n"),200,"text/csv; charset=utf-8",{"content-disposition":'attachment; filename="fcl-leads.csv"'});
+  }
+  const options=(values,selected)=>values.map(value=>`<option ${value===selected?"selected":""}>${escape(value)}</option>`).join("");
+  const params=new URLSearchParams(url.search);params.delete("page");params.set("download","csv");
+  const pageLink=p=>{const qs=new URLSearchParams(url.search);qs.delete("download");qs.set("page",p);return "/admin/leads?"+qs;};
+  return `<form class="panel filters" method="get"><label>Search contacts<input name="q" value="${escape(f.q)}" placeholder="Name, email, phone or organisation"></label><label>Type<select name="kind"><option value="">All leads</option><option value="bid" ${f.kind==="bid"?"selected":""}>Franchise bids</option><option value="sponsor" ${f.kind==="sponsor"?"selected":""}>Sponsors</option></select></label><label>Stage<select name="stage"><option value="">All stages</option>${options(adminStages,f.stage)}</select></label><label>Franchise / tier<select name="selection"><option value="">All selections</option>${options([...teams,...tiers].map(t=>t[0]),f.selection)}</select></label><button class="button primary">Apply filters</button><a href="/admin/leads">Reset</a></form><section class="panel"><div class="panel-head"><h2>${total} matching leads</h2><a class="button" href="/admin/leads?${escape(params)}">Export filtered CSV</a></div><div class="table-scroll"><table><thead><tr><th>Received (PKT)</th><th>Contact</th><th>Interest</th><th>Bid</th><th>Stage</th><th></th></tr></thead><tbody>${rows.map(row=>`<tr><td>${escape(adminDate(row.created_at))}</td><td><strong>${escape(row.name)}</strong><small>${escape(row.email)}</small></td><td>${row.kind==="bid"?"Franchise":"Sponsor"}<small>${escape(row.selection)}</small></td><td>${row.bid?adminMoney(row.bid):"—"}${row.kind==="bid"&&!row.is_live?'<small class="warning">Excluded from board</small>':""}</td><td><span class="badge">${escape(row.stage)}</span></td><td><a href="/admin/leads/${encodeURIComponent(row.id)}">Open →</a></td></tr>`).join("")||'<tr><td colspan="6">No leads match these filters.</td></tr>'}</tbody></table></div><div class="pager"><span>Page ${f.page} · 50 per page</span>${f.page>1?`<a href="${escape(pageLink(f.page-1))}">← Previous</a>`:""}${f.page*50<total?`<a href="${escape(pageLink(f.page+1))}">Next →</a>`:""}</div></section>`;
+}
+async function adminLeadDetail(id,env) {
+  const row=await env.DB.prepare("SELECT l.*,COALESCE(f.stage,'New') stage,COALESCE(f.internal_notes,'') internal_notes,COALESCE(f.updated_at,'') revision FROM leads l LEFT JOIN lead_followups f ON f.lead_id=l.id WHERE l.id=?").bind(id).first();
+  if(!row) return null;
+  const fields=[["Name",row.name],["Email",row.email],["Phone",row.phone],["Organisation",row.organisation||"—"],["Interest",row.selection],["Bid",row.bid?adminMoney(row.bid):"—"],["Received",adminDate(row.created_at)],["Reference",row.id]];
+  return `<a href="/admin/leads">← All leads</a><div class="two-col top-space"><section class="panel"><h2>${escape(row.name)}</h2><dl>${fields.map(([key,value])=>`<div><dt>${key}</dt><dd>${escape(value)}</dd></div>`).join("")}</dl><h3>Submitted message</h3><p class="preserve">${escape(row.notes||"No message supplied.")}</p></section><form class="panel" method="post" action="/admin/action/lead"><h2>Follow-up</h2><input type="hidden" name="id" value="${escape(row.id)}"><input type="hidden" name="revision" value="${escape(row.revision)}"><label>Lead stage<select name="stage">${adminStages.map(stage=>`<option ${stage===row.stage?"selected":""}>${stage}</option>`).join("")}</select></label><label>Internal notes<textarea name="internal_notes" rows="7" maxlength="5000" placeholder="Calls, next steps and ownership decisions">${escape(row.internal_notes)}</textarea></label>${row.kind==="bid"?`<label>Public auction board<select name="is_live" data-live-select data-original="${row.is_live}"><option value="1" ${row.is_live?"selected":""}>Include this bid</option><option value="0" ${!row.is_live?"selected":""}>Exclude this bid</option></select></label><p class="hint">Excluding a duplicate or invalid bid recalculates the public highest bid immediately. The submission remains in your inbox.</p>`:""}<p class="hint">Marking a lead Confirmed records your follow-up decision. It does not automatically award a franchise.</p><button class="button primary" type="submit">Save lead</button></form></div>`;
+}
+function cardEditor(item,index,key) {
+  const hints={fixtures:["Round 1 · 10 February · 7:00 PM PKT","Cantt Gladiators v Saddar Stallions","Venue and match information"],live:["Live · Over 3.2 / 6","Cantt Gladiators v Saddar Stallions","Cantt 45/2 · Saddar yet to bat"],results:["Round 1 · Final","Cantt Gladiators v Saddar Stallions","Cantt 72/3 (6) · Saddar 68/5 (6). Cantt won by 4 runs."],stats:["Batting · Most runs","Player name · Team","120 runs · 4 innings · Strike rate 180.0"]};
+  return `<fieldset class="entry" data-entry><legend>${key==="stats"?"Statistic":"Match"} <span data-entry-number>${index+1}</span></legend><label>${key==="stats"?"Category":"Round, date / status"}<input data-field="label" required maxlength="90" placeholder="${hints[key][0]}" value="${escape(item.label??"")}"></label><label>${key==="stats"?"Player / title":"Teams"}<input data-field="title" required maxlength="120" placeholder="${hints[key][1]}" value="${escape(item.title??"")}"></label><label>${key==="fixtures"?"Venue and details":key==="results"?"Final scores and outcome":key==="live"?"Score and match situation":"Performance"}<textarea data-field="detail" required maxlength="400" rows="3" placeholder="${hints[key][2]}">${escape(item.detail??"")}</textarea></label><div class="entry-actions"><button class="button" type="button" data-move="-1">Move up</button><button class="button" type="button" data-move="1">Move down</button><button class="button danger" type="button" data-remove>Remove</button></div></fieldset>`;
+}
+async function adminLeague(url,env) {
+  const key=matchViews.some(([id])=>id===url.searchParams.get("view"))?url.searchParams.get("view"):"fixtures";
+  const {data,updatedAt}=await competitionData(env);
+  const rows=data.standings.length?data.standings:teams.map(([team])=>({team,played:0,won:0,lost:0,tied:0,nrr:"—",points:0}));
+  const standings=`<div class="table-scroll"><table class="standings-editor"><thead><tr><th>Team</th>${["Played","Won","Lost","Tied","NRR","Points"].map(v=>`<th>${v}</th>`).join("")}</tr></thead><tbody>${rows.map(row=>`<tr data-standing data-team="${escape(row.team)}"><th>${escape(row.team)}</th>${["played","won","lost","tied","nrr","points"].map(field=>`<td><input aria-label="${escape(row.team)} ${field}" data-field="${field}" value="${escape(row[field])}" required ${field==="nrr"?'maxlength="18"': 'type="number" min="0" max="999" step="1"'}></td>`).join("")}</tr>`).join("")}</tbody></table></div><p class="hint">Enter official points and net run rate. W + L + T cannot exceed Played. Use — before a team has played. Rows are published in this order.</p><button class="button" type="button" data-sort-standings>Sort by points, then NRR</button>`;
+  return `<section class="panel"><div class="panel-head"><div><h2>Official Match Centre</h2><p>${updatedAt?"Last published "+escape(adminDate(updatedAt)):"No match updates published yet."} Each tab is saved separately.</p></div><a href="/match-centre?view=${key}" target="_blank" rel="noopener">View public page ↗</a></div><nav class="tabs" aria-label="League sections">${matchViews.map(([id,label])=>`<a href="/admin/league?view=${id}" ${id===key?'aria-current="page"':''}>${label} <span>${data[id].length}</span></a>`).join("")}</nav><form method="post" action="/admin/action/competition" data-league-form data-section="${key}"><input type="hidden" name="section" value="${key}"><input type="hidden" name="revision" value="${escape(updatedAt??"")}"><input type="hidden" name="data"><p class="notice">Publishing updates the website immediately. ${key==="live"?"Scores are manual updates. Remove finished games from Live scores and add them under Results.":key==="standings"?"Standings do not calculate automatically from results; enter the official table here.":"Only publish confirmed information."}</p>${key==="standings"?standings:`<div class="entries" data-entries>${data[key].map((item,i)=>cardEditor(item,i,key)).join("")}</div><template data-entry-template>${cardEditor({},0,key)}</template><button type="button" class="button" data-add-entry>+ Add ${key==="stats"?"statistic":"match"}</button><p class="hint">Up to 80 entries. Leave this list empty to show the public pre-season message.</p>`}<div class="publish-bar"><span data-draft-status>No unpublished changes</span><button class="button primary" type="submit">Publish ${matchViews.find(([id])=>id===key)[1].toLowerCase()}</button></div><noscript>Enable JavaScript to edit and publish league data.</noscript></form></section>`;
+}
+async function adminActivity(env) {
+  const {results}=await env.DB.prepare("SELECT created_at,actor,action,subject FROM admin_audit ORDER BY created_at DESC,id DESC LIMIT 100").all();
+  return `<section class="panel"><h2>Latest 100 changes</h2><p>Lead follow-ups, auction changes and league publications are recorded here.</p><div class="table-scroll"><table><thead><tr><th>Time (PKT)</th><th>Administrator</th><th>Action</th><th>Record</th></tr></thead><tbody>${results.map(row=>`<tr><td>${escape(adminDate(row.created_at))}</td><td>${escape(row.actor)}</td><td>${escape(row.action)}</td><td>${escape(row.subject)}</td></tr>`).join("")||'<tr><td colspan="4">No admin changes yet.</td></tr>'}</tbody></table></div></section>`;
+}
+async function adminMutation(request,url,env,actor,path) {
+  if(request.headers.get("origin")!==url.origin) return adminResponse("Submit changes from this website.",403,"text/plain");
+  let fields;
+  try {fields=await readFields(request,300000);} catch {return adminResponse("Invalid form.",400,"text/plain");}
+  const stamp=new Date().toISOString()+"/"+crypto.randomUUID(); // Unique revision even for simultaneous saves.
+  let statement, audit, location;
+  if(path==="/admin/action/lead") {
+    const id=fields.get("id")??"",stage=fields.get("stage"),notes=fields.get("internal_notes")??"",revision=fields.get("revision")??"";
+    if(!adminStages.includes(stage)||notes.length>5000)return adminResponse("Invalid lead fields.",400,"text/plain");
+    const row=await env.DB.prepare("SELECT kind,is_live FROM leads WHERE id=?").bind(id).first();
+    if(!row)return adminResponse("Lead not found.",404,"text/plain");
+    const live=row.kind==="bid"?fields.get("is_live"):String(row.is_live);
+    if(!["0","1"].includes(live))return adminResponse("Invalid bid visibility.",400,"text/plain");
+    statement=env.DB.prepare(`INSERT INTO lead_followups(lead_id,stage,internal_notes,updated_at,updated_by)
+      SELECT ?,?,?,?,? WHERE ?=COALESCE((SELECT updated_at FROM lead_followups WHERE lead_id=?),'')
+      ON CONFLICT(lead_id) DO UPDATE SET stage=excluded.stage,internal_notes=excluded.internal_notes,updated_at=excluded.updated_at,updated_by=excluded.updated_by`).bind(id,stage,notes,stamp,actor,revision,id);
+    // Later statements only run if this revision was accepted; D1 batch is transactional.
+    const update=env.DB.prepare("UPDATE leads SET is_live=? WHERE id=? AND EXISTS(SELECT 1 FROM lead_followups WHERE lead_id=? AND updated_at=?)").bind(Number(live),id,id,stamp);
+    audit=env.DB.prepare("INSERT INTO admin_audit(id,created_at,actor,action,subject) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM lead_followups WHERE lead_id=? AND updated_at=?)").bind(crypto.randomUUID(),new Date().toISOString(),actor,row.kind==="bid"?`Lead → ${stage}; ${live==="1"?"included":"excluded"} from auction`:`Lead → ${stage}`,id,id,stamp);
+    const result=await env.DB.batch([statement,update,audit]);
+    if(!result[0].meta.changes)return adminResponse("This lead was changed in another tab. Go back, copy your notes, then reload the latest version.",409,"text/plain");
+    location="/admin/leads/"+encodeURIComponent(id)+"?saved=1";
+  } else if(path==="/admin/action/competition") {
+    const section=fields.get("section"),revision=fields.get("revision")??"";
+    if(!matchViews.some(([key])=>key===section))return adminResponse("Invalid section.",400,"text/plain");
+    let entries;try {entries=JSON.parse(fields.get("data")??"");}catch{return adminResponse("Invalid league data.",400,"text/plain");}
+    const current=await competitionData(env),next={...current.data,[section]:entries};
+    if(!validCompetition(next))return adminResponse("Check all fields, standings totals and entry limits. Go back to keep your draft.",400,"text/plain");
+    if(revision!==(current.updatedAt??""))return adminResponse("Another tab published first. Go back, keep your draft and reload the latest data before publishing.",409,"text/plain");
+    statement=env.DB.prepare(`INSERT INTO competition_published(id,payload,updated_at) SELECT 1,?,? WHERE ?=COALESCE((SELECT updated_at FROM competition_published WHERE id=1),'') ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at`).bind(JSON.stringify(next),stamp,revision);
+    audit=env.DB.prepare("INSERT INTO admin_audit(id,created_at,actor,action,subject) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM competition_published WHERE id=1 AND updated_at=?)").bind(crypto.randomUUID(),new Date().toISOString(),actor,"Published "+section,entries.length+" entries",stamp);
+    const result=await env.DB.batch([statement,audit]);
+    if(!result[0].meta.changes)return adminResponse("Another tab published first. Go back and keep your draft, then reload.",409,"text/plain");
+    location="/admin/league?view="+section+"&saved=1";
+  } else return adminResponse("Not found.",404,"text/plain");
+  return new Response(null,{status:303,headers:{...adminSecurity,location}});
+}
+async function adminRouter(request,url,env,path) {
+  // Static design assets contain no data and may be loaded before authentication.
+  if(path==="/admin/style.css" && ["GET","HEAD"].includes(request.method))return adminResponse(adminCss,200,"text/css; charset=utf-8");
+  if(path==="/admin/app.js" && ["GET","HEAD"].includes(request.method))return adminResponse(adminClient,200,"text/javascript; charset=utf-8");
+  try {
+    if(path==="/admin/setup")return await setupPage(request,url,env);
+    if(path==="/admin/login") {
+      if(request.method==="POST")return await loginAction(request,url,env);
+      if(!["GET","HEAD"].includes(request.method))return adminResponse("Method not allowed",405,"text/plain");
+      return loginPage(url.searchParams.has("changed")?"Password changed. Sign in with your new password.":"");
+    }
+    const actor=await adminIdentity(request,env);
+    if(!actor) return authRedirect("/admin/login");
+    if(request.method==="POST") {
+      if(path==="/admin/logout")return await logoutAction(request,url,env);
+      if(path==="/admin/password")return await passwordAction(request,url,env);
+      return await adminMutation(request,url,env,actor,path);
+    }
+    if(!["GET","HEAD"].includes(request.method))return adminResponse("Method not allowed",405,"text/plain");
+    let content,title,section;
+    if(path==="/admin"){title="Dashboard";section="overview";content=await adminDashboard(env);}
+    else if(path==="/admin/leads"){content=await adminLeads(url,env);if(content instanceof Response)return content;title="Leads & bids";section="leads";}
+    else if(/^\/admin\/leads\/[^/]+$/.test(path)){content=await adminLeadDetail(decodeURIComponent(path.split("/").pop()),env);if(content===null)return adminResponse("Lead not found",404,"text/plain");title="Lead detail";section="leads";}
+    else if(path==="/admin/league"||path==="/admin/match-centre"){title="League editor";section="league";content=await adminLeague(url,env);}
+    else if(path==="/admin/account"){title="Account";section="account";content=accountPage();}
+    else if(path==="/admin/activity"){title="Activity log";section="activity";content=await adminActivity(env);}
+    else return adminResponse("Not found",404,"text/plain");
+    return adminResponse(adminPage(title,content,section,url.searchParams.get("saved")==="1"?"Changes saved successfully.":""));
+  } catch {return adminResponse("The admin service is temporarily unavailable. Please retry. Your changes have not been confirmed.",503,"text/plain");}
+}
